@@ -103,6 +103,7 @@ class TestCommandParsing(unittest.TestCase):
             "/ad-group-members",
             "/ad-user-groups",
             "/ad-paths",
+            "/ad-privileged"
         })
     def test_build_detail_command(self):
         self.assertEqual(

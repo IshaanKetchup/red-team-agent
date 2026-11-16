@@ -30,6 +30,10 @@ from database.ad_queries import (
     query_ad_membership_paths,
 )
 
+from database.ad_privilege_queries import (
+    query_ad_privileged_memberships,
+)
+
 from settings import LDAP_PASSWORD
 
 
@@ -330,6 +334,22 @@ def get_ad_membership_paths(
         limit=limit,
         offset=offset,
     )
+
+@mcp.tool()
+def get_ad_privileged_memberships() -> dict:
+    """Identify recognised sensitive Active Directory groups by SID and
+    return users with direct or nested membership paths to those groups.
+
+    Use this tool for questions about privileged users, privileged groups,
+    Domain Admins, Enterprise Admins, and sensitive group membership.
+    Do not use get_ad_groups with a text search such as 'privileged' to
+    identify privileged groups.
+
+    Read-only SQLite query. Does not contact LDAP or start enumeration.
+    """
+    logger.info("MCP tool invoked: get_ad_privileged_memberships")
+
+    return query_ad_privileged_memberships()
 
 
 if __name__ == "__main__":

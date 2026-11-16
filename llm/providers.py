@@ -1,4 +1,3 @@
-
 import json
 import logging
 from dataclasses import dataclass
@@ -20,7 +19,6 @@ from engine.tool_registry import (
     to_openai_tools,
     to_gemini_declarations,
 )
-
 
 
 SYSTEM_INSTRUCTION = """
@@ -63,9 +61,15 @@ TOOL USAGE:
 """
 
 
-
 logger = logging.getLogger(__name__)
 _gemini_disabled_reason = None
+
+# Limits apply only to the copy sent to an LLM provider.
+# The application's canonical history remains unchanged.
+MAX_PROVIDER_HISTORY_CHARS = 4500
+MAX_PROVIDER_TURNS = 2
+MAX_PROVIDER_ITEM_CHARS = 1800
+
 
 @dataclass
 class ModelResponse:
@@ -75,8 +79,88 @@ class ModelResponse:
     provider_content: Any = None
 
 
+def _bounded_history(history):
+    """
+    Build a bounded copy of conversation history for provider requests.
+
+    Keep the latest two user turns and preserve tool-call/result structure.
+    Newer messages receive priority when allocating the character budget.
+    """
+    if not history:
+        return []
+
+    user_positions = [
+        index
+        for index, item in enumerate(history)
+        if item.get("role") == "user"
+    ]
+
+    if len(user_positions) > MAX_PROVIDER_TURNS:
+        history = history[user_positions[-MAX_PROVIDER_TURNS]:]
+
+    bounded = [dict(item) for item in history]
+
+    remaining = MAX_PROVIDER_HISTORY_CHARS
+
+    for item in reversed(bounded):
+        role = item.get("role")
+
+        if role == "tool_result":
+            original = item.get(
+                "llm_content",
+                item.get("content", ""),
+            )
+            placeholder = "[Tool output omitted to fit provider context.]"
+
+        elif role in ("user", "assistant"):
+            original = item.get("content", "")
+            placeholder = "[Message shortened to fit provider context.]"
+
+        elif role == "assistant_tool_calls":
+            original = item.get("content", "")
+            placeholder = ""
+
+        else:
+            continue
+
+        if not isinstance(original, str):
+            original = str(original)
+
+        item_limit = min(
+            MAX_PROVIDER_ITEM_CHARS,
+            remaining,
+        )
+
+        if item_limit <= 0:
+            shortened = placeholder
+        elif len(original) > item_limit:
+            shortened = (
+                original[:item_limit]
+                + "\n[Content shortened.]"
+            )
+        else:
+            shortened = original
+
+        # Provider history uses the compact content, never the full
+        # display-only result.
+        if role == "tool_result":
+            item["content"] = shortened
+            item.pop("llm_content", None)
+            item.pop("display_content", None)
+        elif role in ("user", "assistant"):
+            item["content"] = shortened
+        elif role == "assistant_tool_calls":
+            item["content"] = shortened or None
+
+        remaining -= min(len(original), item_limit)
+
+    return bounded
+
+
 def _history_for_groq(history):
-    """Convert canonical history into Groq's tool-calling format."""
+    """Convert bounded canonical history into Groq's tool format."""
+    history = _bounded_history(history)
+
     messages = [{
         "role": "system",
         "content": SYSTEM_INSTRUCTION,
@@ -124,7 +208,9 @@ def _history_for_groq(history):
 
 
 def _history_for_gemini(history):
-    """Convert canonical history into Gemini function-calling format."""
+    """Convert bounded canonical history into Gemini function format."""
+    history = _bounded_history(history)
+
     contents = []
 
     for item in history:
@@ -146,12 +232,9 @@ def _history_for_gemini(history):
             original_content = item.get("provider_content")
 
             if original_content is not None:
-                # Preserve Gemini's original function calls and thought
-                # signatures exactly as returned by the API.
                 contents.append(original_content)
                 continue
 
-            # Reconstruct calls originating from another provider.
             parts = []
 
             if item.get("content"):
@@ -221,6 +304,7 @@ def call_gemini(history, mcp_tools):
     )
 
     provider_content = None
+
     if response.candidates:
         provider_content = response.candidates[0].content
 
@@ -299,7 +383,6 @@ def call_groq(history, mcp_tools):
         text=message.content or "",
         tool_calls=calls,
     )
-
 
 
 def generate_response(history, mcp_tools, preferred_provider=None):

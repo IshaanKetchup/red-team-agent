@@ -23,7 +23,7 @@ from llm.agent import (
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOL_RESULT_CHARS = 6000
+MAX_TOOL_RESULT_CHARS = 2500
 
 
 def _result_text(result):
@@ -42,30 +42,34 @@ def _result_text(result):
         output = "TOOL EXECUTION ERROR:\n" + output
 
     try:
-        return json.dumps(
-            json.loads(output),
-            indent=2,
-        )
+        parsed = json.loads(output)
+        return json.dumps(parsed, indent=2)
     except (json.JSONDecodeError, TypeError):
         return output
 
 
 def _compact_tool_result(tool_name, output):
     """
-    Reduce tool output before sending it to the LLM.
+    Reduce tool output for the LLM.
 
-    The complete output remains available to the frontend.
+    Full output is retained separately for frontend display.
     """
-
     try:
         data = json.loads(output)
     except (json.JSONDecodeError, TypeError):
         return output[:MAX_TOOL_RESULT_CHARS]
 
-    # Group inventory only needs names for the LLM to answer
-    # questions about which groups exist.
     if tool_name == "get_ad_groups" and isinstance(data, dict):
         groups = data.get("groups", [])
+        visible_groups = [
+            {
+                "name": group.get("name"),
+                "sam_account_name": group.get("sam_account_name"),
+                "object_sid": group.get("object_sid"),
+            }
+            for group in groups
+            if isinstance(group, dict)
+        ]
 
         compact = {
             "total": data.get("total"),
@@ -73,27 +77,22 @@ def _compact_tool_result(tool_name, output):
             "limit": data.get("limit"),
             "offset": data.get("offset"),
             "has_more": data.get("has_more"),
-            "groups": [
-                {
-                    "name": group.get("name"),
-                    "sam_account_name": group.get("sam_account_name"),
-                    "object_sid": group.get("object_sid"),
-                }
-                for group in groups
-                if isinstance(group, dict)
-            ],
+            "groups_included": min(len(visible_groups), 15),
+            "groups_omitted": max(0, len(visible_groups) - 15),
+            "groups": visible_groups[:15],
         }
 
-        return json.dumps(compact, indent=2)
+        return json.dumps(compact, separators=(",", ":"))
 
-    # Bound other tool results as well.
-    if len(output) > MAX_TOOL_RESULT_CHARS:
-        return (
-            output[:MAX_TOOL_RESULT_CHARS]
+    compact = json.dumps(data, separators=(",", ":"))
+
+    if len(compact) > MAX_TOOL_RESULT_CHARS:
+        compact = (
+            compact[:MAX_TOOL_RESULT_CHARS]
             + "\n[Tool output shortened for LLM context.]"
         )
 
-    return output
+    return compact
 
 
 def _server_parameters():
@@ -122,7 +121,6 @@ async def _run_step(
     A tool call is never executed without an explicit approval decision.
     Only one pending call is processed per approval action.
     """
-
     pending_calls = list(pending_calls or [])
 
     result_data = {
@@ -147,7 +145,6 @@ async def _run_step(
                 for tool in mcp_tools
             }
 
-            # Process one previously proposed tool call.
             if decision is not None:
                 if not pending_calls:
                     result_data["error"] = (
@@ -207,20 +204,21 @@ async def _run_step(
                     result_data["status"] = "error"
                     return result_data
 
-                # Keep the complete result for frontend display.
-                # Send only the compact result to the LLM.
                 llm_tool_result = _compact_tool_result(
                     name,
                     full_tool_result,
                 )
 
+                # Keep the complete result for the frontend.
+                # providers.py reads llm_content when constructing
+                # requests to Gemini or Groq.
                 history.append({
                     "role": "tool_result",
                     "call_id": call["call_id"],
                     "provider_call_id": call.get("provider_call_id"),
                     "name": name,
-                    "content": llm_tool_result,
-                    "display_content": full_tool_result,
+                    "content": full_tool_result,
+                    "llm_content": llm_tool_result,
                 })
 
                 result_data["tool_result"] = {
@@ -231,12 +229,10 @@ async def _run_step(
 
                 result_data["pending_calls"] = pending_calls
 
-                # Remaining calls must each receive their own approval.
                 if pending_calls:
                     result_data["status"] = "pending_approval"
                     return result_data
 
-            # Continue reasoning after the previous tool result.
             for _ in range(LLM_MAX_TURNS):
                 try:
                     response = await asyncio.to_thread(
@@ -315,7 +311,6 @@ def run_agent_step(
 
 async def _run_readonly_command(prompt):
     """Execute an explicit read-only command without an LLM request."""
-
     try:
         tokens = shlex.split(prompt)
     except ValueError as error:

@@ -118,6 +118,7 @@ READ_ONLY_COMMANDS = {
     "/ad-group-members": "get_ad_group_members",
     "/ad-user-groups": "get_ad_user_groups",
     "/ad-paths": "get_ad_membership_paths",
+    "/ad-privileged": "get_ad_privileged_memberships",
 }
 
 
