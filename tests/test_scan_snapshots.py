@@ -142,6 +142,27 @@ class TestScanSnapshots(unittest.TestCase):
         self.assertEqual(result["counts"]["added"], 1)
         self.assertEqual(result["counts"]["resolved"], 0)
 
+
+    def test_compare_detects_evidence_only_change(self):
+        older_run = self.completed_scan([
+            self.finding(
+                evidence="Membership path through Domain Admins",
+            ),
+        ])
+
+        newer_run = self.completed_scan([
+            self.finding(
+                evidence="Membership path through Enterprise Admins",
+            ),
+        ])
+
+        result = storage.compare_scan_runs(older_run, newer_run)
+
+        self.assertTrue(result["available"])
+        self.assertEqual(result["counts"]["changed"], 1)
+        self.assertEqual(result["counts"]["unchanged"], 0)
+
+
     def test_compare_detects_resolved_findings(self):
         older_run = self.completed_scan([
             self.finding(),

@@ -1,4 +1,6 @@
+
 from settings import DOMAIN_LABEL
+
 
 def _normalise_identity(value):
     return " ".join(str(value or "").strip().casefold().split())
@@ -17,28 +19,55 @@ def _user_identity(user):
     return None
 
 
-def detect_domain_controllers(services):
-    """Identify hosts exposing both Kerberos and LDAP."""
+def _host_finding(rule, host, evidence):
+    """Build a finding with the canonical host-level identity."""
+
+    return {
+        "rule": rule,
+        "severity": "INFO",
+        "host": host,
+        "finding_key": "host",
+        "evidence": evidence,
+    }
+
+
+def _tcp_host_ports(services):
+    """Return TCP ports grouped by host, ignoring duplicate observations."""
 
     host_ports = {}
 
     for service in services:
-        if service["protocol"] == "tcp":
-            host_ports.setdefault(service["host_ip"], set()).add(
-                service["port"]
-            )
+        if str(service.get("protocol", "")).casefold() != "tcp":
+            continue
+
+        host = service.get("host_ip")
+        port = service.get("port")
+
+        if host is None or port is None:
+            continue
+
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            continue
+
+        host_ports.setdefault(host, set()).add(port)
+
+    return host_ports
+
+
+def detect_domain_controllers(services):
+    """Identify hosts exposing both Kerberos and LDAP."""
 
     findings = []
 
-    for ip, ports in host_ports.items():
+    for host, ports in _tcp_host_ports(services).items():
         if 88 in ports and 389 in ports:
-            findings.append({
-                "rule": "DOMAIN_CONTROLLER",
-                "severity": "INFO",
-                "host": ip,
-                "finding_key": "host",
-                "evidence": "TCP ports 88 and 389 are open"
-            })
+            findings.append(_host_finding(
+                "DOMAIN_CONTROLLER",
+                host,
+                "TCP ports 88 and 389 are open",
+            ))
 
     return findings
 
@@ -46,55 +75,52 @@ def detect_domain_controllers(services):
 def detect_smb_exposure(services):
     """Identify hosts exposing SMB."""
 
-    findings = []
+    hosts = set()
 
     for service in services:
-        if service["port"] == 445 and service["protocol"] == "tcp":
-            findings.append({
-                "rule": "SMB_EXPOSURE",
-                "severity": "INFO",
-                "host": service["host_ip"],
-                "finding_key": "host",
-                "evidence": "TCP port 445 is open"
-            })
+        if str(service.get("protocol", "")).casefold() != "tcp":
+            continue
 
-    return findings
+        try:
+            port = int(service.get("port"))
+        except (TypeError, ValueError):
+            continue
+
+        host = service.get("host_ip")
+
+        if host is not None and port == 445:
+            hosts.add(host)
+
+    return [
+        _host_finding(
+            "SMB_EXPOSURE",
+            host,
+            "TCP port 445 is open",
+        )
+        for host in sorted(hosts)
+    ]
 
 
 def detect_ldap_exposure(services):
     """Identify LDAP and LDAPS exposure."""
 
-    host_ports = {}
-
-    for service in services:
-        if service["protocol"] == "tcp":
-            host_ports.setdefault(service["host_ip"], set()).add(
-                service["port"]
-            )
-
     findings = []
 
-    for ip, ports in host_ports.items():
+    for host, ports in _tcp_host_ports(services).items():
         if 389 in ports:
-            findings.append({
-                "rule": "LDAP_EXPOSURE",
-                "severity": "INFO",
-                "host": ip,
-                "finding_key": "host",
-                "evidence": (
-                    "TCP port 389 is open; assess encryption "
-                    "and LDAP signing requirements"
-                )
-            })
+            findings.append(_host_finding(
+                "LDAP_EXPOSURE",
+                host,
+                "TCP port 389 is open; assess encryption "
+                "and LDAP signing requirements",
+            ))
 
         if 636 in ports:
-            findings.append({
-                "rule": "LDAPS_EXPOSURE",
-                "severity": "INFO",
-                "host": ip,
-                "finding_key": "host",
-                "evidence": "TCP port 636 is open"
-            })
+            findings.append(_host_finding(
+                "LDAPS_EXPOSURE",
+                host,
+                "TCP port 636 is open",
+            ))
 
     return findings
 
@@ -102,7 +128,7 @@ def detect_ldap_exposure(services):
 def detect_ad_users(users):
     """Report domain accounts discovered during the current run."""
 
-    findings = []
+    findings_by_identity = {}
 
     for user in users:
         sam = user.get("sAMAccountName") or user.get("sam_account_name")
@@ -113,16 +139,16 @@ def detect_ad_users(users):
 
         legacy_key = f"legacy:user:{_normalise_identity(sam)}"
 
-        findings.append({
+        findings_by_identity.setdefault(identity, {
             "rule": "AD_USER_DISCOVERED",
             "severity": "INFO",
             "host": DOMAIN_LABEL,
             "finding_key": identity,
             "legacy_key": legacy_key,
-            "evidence": f"Account discovered: {sam}"
+            "evidence": f"Account discovered: {sam}",
         })
 
-    return findings
+    return list(findings_by_identity.values())
 
 
 def detect_ad_privilege_paths(analysis):
@@ -132,10 +158,10 @@ def detect_ad_privilege_paths(analysis):
     Membership is an observation, not proof of misconfiguration.
     """
 
-    findings = []
+    findings_by_identity = {}
 
     if not analysis:
-        return findings
+        return []
 
     for item in analysis.get("paths", []):
         sam = item.get("sam_account_name") or "UNKNOWN"
@@ -160,6 +186,10 @@ def detect_ad_privilege_paths(analysis):
                 f"|relationship:{relationship}"
             )
 
+        # Multiple equivalent paths should not inflate finding counts.
+        if finding_key in findings_by_identity:
+            continue
+
         legacy_key = (
             f"legacy:priv:{_normalise_identity(sam)}"
             f":{_normalise_identity(group_name)}"
@@ -174,16 +204,16 @@ def detect_ad_privilege_paths(analysis):
             "Review whether this access is required and authorised."
         )
 
-        findings.append({
+        findings_by_identity[finding_key] = {
             "rule": "AD_PRIVILEGED_MEMBERSHIP",
             "severity": "INFO",
             "host": DOMAIN_LABEL,
             "finding_key": finding_key,
             "legacy_key": legacy_key,
-            "evidence": evidence
-        })
+            "evidence": evidence,
+        }
 
-    return findings
+    return list(findings_by_identity.values())
 
 
 def run_all_rules(services, users=None, ad_analysis=None):

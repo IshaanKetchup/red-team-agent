@@ -39,6 +39,12 @@ class TestOrchestrator(unittest.TestCase):
                     )
                 """)
 
+                conn.execute("""
+                    CREATE TABLE findings (
+                        status TEXT
+                    )
+                """)
+
         self.logs = []
 
         self.initialize = self.stack.enter_context(
@@ -95,6 +101,10 @@ class TestOrchestrator(unittest.TestCase):
 
         self.complete_scan_run = self.stack.enter_context(
             patch.object(orchestrator, "complete_scan_run")
+        )
+
+        self.save_scan_metrics = self.stack.enter_context(
+            patch.object(orchestrator, "save_scan_metrics")
         )
 
         self.abort_scan_run = self.stack.enter_context(
@@ -239,7 +249,8 @@ class TestOrchestrator(unittest.TestCase):
             self.save_ad_data,
             self.save_users,
             self.save_findings,
-            self.complete_scan_run
+            self.complete_scan_run,
+            self.save_scan_metrics
         ]
 
         connections = [

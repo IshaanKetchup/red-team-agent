@@ -19,7 +19,10 @@ from database.storage import (
     get_hosts,
     start_scan_run,
     complete_scan_run,
-    abort_scan_run
+    abort_scan_run,
+    save_findings,
+    save_scan_metrics,
+    get_hosts,
 )
 
 from database.ad_storage import (
@@ -287,7 +290,31 @@ def run_full_scan(password: str, log=print):
                     ldap_checked=True,
                     conn=conn
                 )
+                active_findings = conn.execute("""
+                    SELECT COUNT(*)
+                    FROM findings
+                    WHERE status = 'ACTIVE'
+                """).fetchone()[0]
 
+                resolved_findings = conn.execute("""
+                    SELECT COUNT(*)
+                    FROM findings
+                    WHERE status = 'RESOLVED'
+                """).fetchone()[0]
+
+                save_scan_metrics(
+                    run_id,
+                    {
+                        "hosts_discovered": len(hosts),
+                        "hosts_scanned": len(checked_hosts),
+                        "services_discovered": len(all_services),
+                        "users_discovered": len(users),
+                        "findings_generated": len(findings),
+                        "active_findings": active_findings,
+                        "resolved_findings": resolved_findings,
+                    },
+                    conn=conn,
+                )
         log(f"Scan run {run_id} completed successfully.")
 
         return {

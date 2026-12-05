@@ -368,7 +368,19 @@ def initialize_findings_table():
                 PRIMARY KEY (run_id, finding_id)
             )
         """)
-
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS scan_run_metrics (
+                run_id INTEGER PRIMARY KEY,
+                hosts_discovered INTEGER NOT NULL DEFAULT 0,
+                hosts_scanned INTEGER NOT NULL DEFAULT 0,
+                services_discovered INTEGER NOT NULL DEFAULT 0,
+                users_discovered INTEGER NOT NULL DEFAULT 0,
+                findings_generated INTEGER NOT NULL DEFAULT 0,
+                active_findings INTEGER NOT NULL DEFAULT 0,
+                resolved_findings INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (run_id) REFERENCES scan_runs(id)
+            )
+        """)
 
 
 def start_scan_run():
@@ -394,6 +406,72 @@ def save_hosts(hosts: list[dict], conn=None):
                 host["status"],
                 host["hostname"],
             ))
+
+def save_scan_metrics(run_id: int, metrics: dict, conn=None):
+    """Save the final metrics snapshot for a completed scan."""
+
+    with _connection(conn) as connection:
+        connection.execute("""
+            INSERT INTO scan_run_metrics (
+                run_id,
+                hosts_discovered,
+                hosts_scanned,
+                services_discovered,
+                users_discovered,
+                findings_generated,
+                active_findings,
+                resolved_findings
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                hosts_discovered = excluded.hosts_discovered,
+                hosts_scanned = excluded.hosts_scanned,
+                services_discovered = excluded.services_discovered,
+                users_discovered = excluded.users_discovered,
+                findings_generated = excluded.findings_generated,
+                active_findings = excluded.active_findings,
+                resolved_findings = excluded.resolved_findings
+        """, (
+            run_id,
+            metrics["hosts_discovered"],
+            metrics["hosts_scanned"],
+            metrics["services_discovered"],
+            metrics["users_discovered"],
+            metrics["findings_generated"],
+            metrics["active_findings"],
+            metrics["resolved_findings"],
+        ))
+
+
+def get_scan_metrics(limit=20):
+    """Return scan history with per-run metrics and duration."""
+    initialize_findings_table()
+    with _connection() as conn:
+        return conn.execute("""
+            SELECT
+                r.id,
+                r.started_at,
+                r.completed_at,
+                r.status,
+                r.error,
+                ROUND(
+                    (julianday(r.completed_at) -
+                     julianday(r.started_at)) * 86400,
+                    2
+                ) AS duration_seconds,
+                m.hosts_discovered,
+                m.hosts_scanned,
+                m.services_discovered,
+                m.users_discovered,
+                m.findings_generated,
+                m.active_findings,
+                m.resolved_findings
+            FROM scan_runs r
+            LEFT JOIN scan_run_metrics m
+                ON m.run_id = r.id
+            ORDER BY r.id DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
 
 
 def get_hosts():

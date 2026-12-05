@@ -172,5 +172,52 @@ class TestDetectionRules(unittest.TestCase):
         )
 
 
+    def test_duplicate_smb_services_produce_one_finding_per_host(self):
+        services = [
+            {"host_ip": "192.168.56.20", "port": 445, "protocol": "tcp"},
+            {"host_ip": "192.168.56.20", "port": 445, "protocol": "TCP"},
+            {"host_ip": "192.168.56.21", "port": 445, "protocol": "tcp"},
+        ]
+
+        findings = detect_smb_exposure(services)
+
+        self.assertEqual(len(findings), 2)
+        self.assertEqual(
+            {finding["host"] for finding in findings},
+            {"192.168.56.20", "192.168.56.21"},
+        )
+        self.assertTrue(
+            all(finding["finding_key"] == "host" for finding in findings)
+        )
+
+    def test_duplicate_ad_users_are_deduplicated(self):
+        users = [
+            {"objectSid": "S-1-5-21-100", "sAMAccountName": "alice"},
+            {"objectSid": "S-1-5-21-100", "sAMAccountName": "alice"},
+        ]
+
+        findings = detect_ad_users(users)
+
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["finding_key"], "user:S-1-5-21-100")
+
+    def test_duplicate_privilege_paths_are_deduplicated(self):
+        path = {
+            "sam_account_name": "alice",
+            "target_group": "Domain Admins",
+            "category": "DOMAIN_ADMIN",
+            "relationship": "DIRECT",
+            "source_sid": "S-1-5-21-100",
+            "target_group_sid": "S-1-5-21-512",
+            "path": ["alice", "Domain Admins"],
+        }
+
+        findings = detect_ad_privilege_paths({
+            "paths": [path, dict(path)],
+        })
+
+        self.assertEqual(len(findings), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

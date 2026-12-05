@@ -19,6 +19,7 @@ from database.storage import (
     get_users,
     get_findings,
     get_scan_runs,
+    get_scan_metrics,
     get_findings_summary,
     get_finding_details,
     compare_scan_runs,
@@ -653,24 +654,53 @@ def render_ai_assistant():
         st.markdown(
             """
             These commands execute directly through MCP without an
-            LLM request:
+            LLM request.
+
+            **General commands**
 
             ```text
             /help
+
             /summary
             /summary 10
+
             /findings
             /findings --status ACTIVE --severity HIGH
             /findings --host 192.168.56.10 --limit 20
+
             /history
             /history 10
+
             /hosts
             /hosts 20
+
             /services
             /services --host-ip 192.168.56.10
+
             /detail 42
+
             /compare 12 15
             /compare 12 15 20
+            ```
+
+            **Active Directory commands**
+
+            ```text
+            /ad-groups
+            /ad-groups --search "Domain Admins"
+            /ad-groups --limit 20
+
+            /ad-group-members --group "Domain Admins"
+            /ad-group-members --group "Domain Admins" --include-nested true
+
+            /ad-user-groups --user Administrator
+            /ad-user-groups --user Administrator --include-nested true
+
+            /ad-paths --user Administrator
+            /ad-paths --group "Domain Admins"
+            /ad-paths --user Administrator --group "Domain Admins"
+
+            /ad-privileged
             ```
             """
         )
@@ -1764,8 +1794,127 @@ with history_tab:
     st.subheader("Scan history")
 
     runs = read_scan_runs()
+    scan_metrics = get_scan_metrics(limit=50)
 
-    if runs:
+    if scan_metrics:
+        history_df = pd.DataFrame(
+            scan_metrics,
+            columns=[
+                "Run ID",
+                "Started",
+                "Completed",
+                "Status",
+                "Error",
+                "Duration (seconds)",
+                "Hosts discovered",
+                "Hosts scanned",
+                "Services discovered",
+                "Users discovered",
+                "Findings generated",
+                "Active findings",
+                "Resolved findings",
+            ],
+        )
+
+        st.dataframe(
+            history_df,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.subheader("Scan metrics")
+
+        metric_run_ids = [
+            row[0]
+            for row in scan_metrics
+            if row[5] is not None
+        ]
+
+        if metric_run_ids:
+            selected_metric_run = st.selectbox(
+                "Select completed scan",
+                metric_run_ids,
+                format_func=lambda run_id: (
+                    f"Run #{run_id}"
+                ),
+                key="scan_metrics_run_selector",
+            )
+
+            selected_metrics = next(
+                row
+                for row in scan_metrics
+                if row[0] == selected_metric_run
+            )
+
+            (
+                run_id,
+                started,
+                completed,
+                status,
+                error,
+                duration,
+                hosts_discovered,
+                hosts_scanned,
+                services_discovered,
+                users_discovered,
+                findings_generated,
+                active_count,
+                resolved_count,
+            ) = selected_metrics
+
+            metric_cols = st.columns(4)
+
+            metric_cols[0].metric(
+                "Duration",
+                format_duration(duration),
+            )
+
+            metric_cols[1].metric(
+                "Hosts discovered",
+                hosts_discovered or 0,
+            )
+
+            metric_cols[2].metric(
+                "Hosts scanned",
+                hosts_scanned or 0,
+            )
+
+            metric_cols[3].metric(
+                "Services discovered",
+                services_discovered or 0,
+            )
+
+            metric_cols = st.columns(4)
+
+            metric_cols[0].metric(
+                "AD users discovered",
+                users_discovered or 0,
+            )
+
+            metric_cols[1].metric(
+                "Findings generated",
+                findings_generated or 0,
+            )
+
+            metric_cols[2].metric(
+                "Active findings",
+                active_count or 0,
+            )
+
+            metric_cols[3].metric(
+                "Resolved findings",
+                resolved_count or 0,
+            )
+
+        else:
+            st.info(
+                "No completed scans have metrics recorded yet."
+            )
+
+    elif runs:
+        st.info(
+            "Scan runs exist, but no scan metrics are available yet."
+        )
 
         history_df = pd.DataFrame(
             runs,
