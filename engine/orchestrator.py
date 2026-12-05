@@ -5,6 +5,11 @@ from contextlib import closing
 from scanner.network import discover_hosts
 from scanner.nmap import scan_services
 from scanner.ad import enumerate_ad_data
+from scanner.web import scan_web_services
+from database.web_storage import (
+    initialize_web_table,
+    save_web_observations,
+)
 
 from database.storage import (
     DB_PATH,
@@ -29,6 +34,10 @@ from database.ad_storage import (
     initialize_ad_tables,
     save_ad_data
 )
+from database.web_storage import (
+    initialize_web_table,
+    save_web_observations,
+)
 
 from engine.ad_analysis import analyze_ad_data
 from engine.rules import run_all_rules
@@ -45,6 +54,7 @@ def initialize():
     initialize_users_table()
     initialize_findings_table()
     initialize_ad_tables()
+    initialize_web_table()
 
 
 def run_discovery(log=print):
@@ -198,6 +208,19 @@ def run_full_scan(password: str, log=print):
             f"{len(all_services)} services."
         )
 
+        # Web metadata discovery against discovered services.
+        log("Discovering web services...")
+
+        web_observations = scan_web_services(
+            all_services,
+            log=log,
+        )
+
+        log(
+            f"Collected metadata from "
+            f"{len(web_observations)} web services."
+        )
+
         # 3. Domain controller identification
         dc_ports = {}
 
@@ -261,7 +284,8 @@ def run_full_scan(password: str, log=print):
         findings = run_all_rules(
             all_services,
             users,
-            ad_analysis=ad_analysis
+            ad_analysis=ad_analysis,
+            web_observations=web_observations,
         )
 
         log(f"Generated {len(findings)} findings.")
@@ -278,6 +302,12 @@ def run_full_scan(password: str, log=print):
                     all_services,
                     conn=conn,
                     checked_hosts=checked_hosts
+                )
+
+                save_web_observations(
+                    web_observations,
+                    run_id,
+                    conn=conn,
                 )
 
                 save_ad_data(ad_data, conn=conn)

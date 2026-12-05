@@ -1,6 +1,9 @@
 
 from settings import DOMAIN_LABEL
 
+from urllib.parse import urlparse
+
+from scanner.web import SECURITY_HEADERS
 
 def _normalise_identity(value):
     return " ".join(str(value or "").strip().casefold().split())
@@ -215,8 +218,50 @@ def detect_ad_privilege_paths(analysis):
 
     return list(findings_by_identity.values())
 
+def detect_web_security_headers(observations):
+    """Report common missing HTTP security headers."""
 
-def run_all_rules(services, users=None, ad_analysis=None):
+    findings = []
+
+    for item in observations or []:
+        if item.get("error") or item.get("status_code") is None:
+            continue
+
+        host = item["host_ip"]
+        port = int(item["port"])
+        headers = {
+            str(key).casefold(): str(value)
+            for key, value in item.get("headers", {}).items()
+        }
+
+        required = dict(SECURITY_HEADERS)
+
+        if urlparse(item.get("final_url", "")).scheme == "https":
+            required["strict-transport-security"] = (
+                "Missing Strict-Transport-Security"
+            )
+
+        for header, description in required.items():
+            if headers.get(header, "").strip():
+                continue
+
+            findings.append({
+                "rule": "WEB_SECURITY_HEADER_MISSING",
+                "severity": "INFO",
+                "host": host,
+                "finding_key": f"web:{port}:{header}",
+                "evidence": (
+                    f"{description} on "
+                    f"{item.get('final_url') or item.get('url')}. "
+                    f"HTTP port: {port}. "
+                    "Review whether this header is appropriate "
+                    "for the application."
+                ),
+            })
+
+    return findings
+
+def run_all_rules(services,users=None,ad_analysis=None,web_observations=None):
     """Run detection rules against current-run observations."""
 
     findings = []
@@ -231,4 +276,7 @@ def run_all_rules(services, users=None, ad_analysis=None):
     if ad_analysis is not None:
         findings.extend(detect_ad_privilege_paths(ad_analysis))
 
+    findings.extend(
+        detect_web_security_headers(web_observations)
+    )
     return findings

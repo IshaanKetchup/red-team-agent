@@ -8,7 +8,7 @@ def scan_services(target_ip: str) -> list[dict]:
 
     scanner.scan(
         hosts=target_ip,
-        ports="1-1024",
+        ports="1-1024,3000,5000,8000,8080,8443,8888,9000",
         arguments="-sV --version-light"
     )
 
